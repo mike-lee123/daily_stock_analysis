@@ -1,0 +1,110 @@
+<!doctype html><html lang="zh-Hant-TW"><meta charset="utf-8">
+<title>StockAI Taiwan · 台股研究室</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+*{box-sizing:border-box}body{margin:auto;padding:26px 4%;max-width:1340px;background:#09111d;color:#e7eff8;font:16px/1.6 "Microsoft JhengHei",sans-serif;font-variant-numeric:tabular-nums}
+header,nav,.line{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}nav{gap:20px}a,small,#status{color:#99b3ca}a{text-decoration:none}a:hover{color:white}strong{color:#5ee4ce;letter-spacing:2px}h1{font-size:30px;margin:6px 0}h2{font-size:20px;margin:0 0 12px}
+section{background:#101e2e;border:1px solid #21374c;border-radius:18px;padding:22px;min-width:0}
+main{display:grid;grid-template-columns:1.3fr 1fr;gap:20px;margin:18px 0}
+input,button{font:inherit;padding:9px 15px;border:1px solid #32516b;border-radius:10px;background:#13293d;color:inherit;cursor:pointer}
+input{flex:1;min-width:140px;background:#091522;cursor:text}button:hover,.on{background:#20405a}button:disabled{opacity:.55;cursor:wait}.primary{background:#61e2c7;color:#08211f;font-weight:bold}.primary:hover{background:#8cf6db}
+table{width:100%;border-collapse:collapse;text-align:right}td,th{padding:11px 5px;border-bottom:1px solid #233648}th{color:#9fb7cc;font-size:14px}td:first-child,th:first-child{text-align:left}tbody tr{cursor:pointer}tbody tr:hover{background:#19354d}
+.up{color:#ff8587}.down{color:#4cdda1}.warn{color:#ffcf79}#price{font-size:32px}#chart{width:100%;height:175px;margin-top:12px}pre{font:inherit;white-space:pre-wrap;overflow-wrap:anywhere}#notice{min-height:26px}#market{margin:24px 0;background:linear-gradient(110deg,#122d3b,#101e2e)}#list{overflow:auto}#list table{min-width:425px}
+@media(max-width:900px){main{grid-template-columns:1fr}section{padding:15px}body{padding:16px 3%}}
+</style>
+<header><strong>StockAI　/　台股研究室</strong><nav><a href="/settings">模型設定（原版）</a><a href="/">原版工作台 ↗</a></nav></header>
+<section id="market" class="line"><div><small>臺灣加權指數 · Yahoo Finance 日線</small><h1 id="index">讀取中…</h1><span id="breadth"></span></div><div><div id="stamp">台北時間</div><button id="refresh">更新行情</button></div></section>
+<form id="find" class="line"><input id="search" list="matches" placeholder="輸入代號或名稱，例如 2330、台積電、環球晶" aria-label="搜尋台股" required autocomplete="off"><datalist id="matches"></datalist><button class="primary">加入自選股</button></form>
+<small id="status">正在讀取上市、上櫃名單…</small><div id="notice" class="warn" role="status"></div>
+<main><section id="list"><h2>我的自選股</h2><table><thead><tr><th>股票</th><th>日線價</th><th>漲跌幅</th><th>日期</th><th></th></tr></thead><tbody id="rows"></tbody></table><p><small>點選股票查看走勢。橘色日期表示落後最新資料或超過 3 個日曆日。清單僅存於此瀏覽器。</small></p></section>
+<section><small id="code"></small><h1 id="name"></h1><div id="price"></div><svg id="chart" viewBox="0 0 400 150" role="img" aria-label="近期日線走勢"></svg><small id="range"></small><p id="trend"></p>
+<button class="primary" id="analyze">執行 AI 分析</button><p><small>使用原版設定的模型，可能產生 API 費用。此操作不推播。</small></p><pre id="report" aria-live="polite"></pre></section></main>
+<small>名單來源為 TWSE、TPEx。行情取自 Yahoo Finance，盤中日線可能尚未收盤。漲跌幅依未還原日線計算，可能受除權息影響。</small>
+<script>
+const $=id=>document.getElementById(id), put=(id,s)=>$(id).textContent=s
+const seed={'2330.TW':'台積電','2317.TW':'鴻海','2454.TW':'聯發科','3037.TW':'欣興','3189.TW':'景碩','0050.TW':'元大台灣50','6488.TWO':'環球晶'}
+const key='stockai.tw.v12', valid=c=>/^\d{4,6}[A-Z]?\.TWO?$/.test(c)
+let names={...seed},list=Object.keys(seed),data={},selected,stamp='',version=0,reports={}
+try{let saved=JSON.parse(localStorage.getItem(key));if(Array.isArray(saved)&&saved.length&&saved.length<=20&&saved.every(valid))list=saved}catch{}
+selected=list[0]
+async function api(path,body){
+ const r=await fetch(path,body===undefined?{}:{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)})
+ if(!r.ok)throw Error('HTTP '+r.status)
+ return r.json()
+}
+const fmt=n=>Number.isFinite(n)?n.toLocaleString('zh-TW',{minimumFractionDigits:2,maximumFractionDigits:4}):'—'
+const pct=n=>Number.isFinite(n)?(n>0?'+':'')+n.toFixed(2)+'%':'—'
+const color=n=>n>0?'up':n<0?'down':''
+function save(){try{localStorage.setItem(key,JSON.stringify(list))}catch{put('notice','無法儲存清單，請檢查瀏覽器設定。')}refresh()}
+function render(){
+ const latest=Object.values(data).map(q=>q.date||'').sort().pop()
+ $('rows').replaceChildren()
+ for(let c of list){
+ let q=data[c]||{},tr=$('rows').insertRow()
+ tr.className=c===selected?'on':''
+ tr.onclick=()=>{selected=c;render()}
+ let td=tr.insertCell();td.textContent=names[c]||c;td.append(document.createElement('br'))
+ let label=document.createElement('small');label.textContent=c;td.append(label)
+ tr.insertCell().textContent=q.error?'查無資料':fmt(q.last)
+ td=tr.insertCell();td.textContent=pct(q.pct);td.className=color(q.pct)
+ td=tr.insertCell();td.textContent=q.date||'—'
+ if(q.date&&(q.date<latest||Date.parse(stamp.slice(0,10))-Date.parse(q.date)>259200000))td.className='warn'
+ let b=document.createElement('button');b.textContent='×';b.title='移除 '+c;b.disabled=list.length===1
+ b.onclick=e=>{e.stopPropagation();list=list.filter(x=>x!==c);if(selected===c)selected=list[0];save()};tr.insertCell().append(b)
+ }
+ let q=data[selected]||{},p=q.points||[],v=p.map(x=>x[1])
+ put('name',names[selected]||selected);put('code',selected+(selected.endsWith('.TW')?' · 上市':' · 上櫃'))
+ put('price',fmt(q.last)+'  '+pct(q.pct));$('price').className=color(q.pct)
+ $('chart').replaceChildren()
+ if(v.length>1){
+ let low=Math.min(...v),span=Math.max(...v)-low||1
+ let line=document.createElementNS('http://www.w3.org/2000/svg','polyline')
+ line.setAttribute('points',v.map((n,i)=>[5+i*390/(v.length-1),140-130*(n-low)/span].join(',')).join(' '))
+ line.setAttribute('fill','none');line.setAttribute('stroke','#61e2c7');line.setAttribute('stroke-width','3');$('chart').append(line)
+ }
+ put('range',p.length?p[0][0]+' 至 '+q.date:q.error||'等待行情')
+ const ma=n=>v.length>=n?fmt(v.slice(-n).reduce((a,b)=>a+b,0)/n):'—'
+ put('trend','5 日均價 '+ma(5)+'　20 日均價 '+ma(20));put('report',reports[selected]||'')
+}
+async function refresh(){
+ let id=++version;$('refresh').disabled=true;render()
+ try{
+ let result=await api('/tw/quotes?codes='+encodeURIComponent(list.join(',')))
+ if(id!==version)return
+ stamp=result.now;data=Object.fromEntries(result.rows.map(q=>[q.code,q]))
+ let m=data['^TWII'];put('index',m.error||fmt(m.last)+'　'+pct(m.pct)+'　'+m.date)
+ $('index').className=color(m.pct);put('stamp','台北更新時間 '+stamp.slice(0,19).replace('T',' '))
+ let group=list.map(c=>data[c]).filter(q=>q.date&&q.date===m.date&&q.pct!=null)
+ put('breadth','自選股與指數同日可比較 '+group.length+'/'+list.length+' 檔　上漲 '+group.filter(q=>q.pct>0).length+'　下跌 '+group.filter(q=>q.pct<0).length)
+ render()
+ }catch{if(id===version)put('notice','行情更新失敗，請檢查連線與啟動視窗。舊資料未更新。')}
+ finally{if(id===version)$('refresh').disabled=false}
+}
+function lookup(s){return Object.keys(names).filter(c=>c.startsWith(s)||names[c].replaceAll('臺','台').toUpperCase().includes(s.replaceAll('臺','台')))}
+$('search').oninput=()=>{let s=$('search').value.trim().toUpperCase();$('matches').replaceChildren(...lookup(s).slice(0,15).map(c=>new Option(names[c],c)))}
+$('find').onsubmit=e=>{
+ e.preventDefault();let s=$('search').value.trim().toUpperCase(),hits=lookup(s).filter(c=>c.split('.')[0]===s||names[c].replaceAll('臺','台').toUpperCase()===s.replaceAll('臺','台'))
+ let c=valid(s)?s:hits.length===1?hits[0]:null
+ if(!c)return put('notice','無法唯一辨識，請從清單選取或輸入完整代碼，例如 6488.TWO。')
+ if(!list.includes(c)&&list.length>=20)return put('notice','最多 20 檔，請先移除一檔。')
+ selected=c;put('notice','');$('search').value=''
+ if(!list.includes(c)){list.push(c);save()}else render()
+}
+$('refresh').onclick=()=>{put('notice','');refresh()}
+$('analyze').onclick=async()=>{
+ let c=selected
+ if(!confirm('要將 '+c+' 送交已設定的 AI 模型分析嗎？可能收費。'))return
+ $('analyze').disabled=true;reports[c]='分析進行中…';render()
+ try{
+ let r=await api('/api/v1/analysis/analyze',{stock_code:c,async_mode:false,notify:false,report_language:'zh'})
+ let s=r.report?.summary||r.report
+ let body=[s?.analysis_summary,s?.trend_prediction,s?.operation_advice,s?.risk_warning].filter(Boolean).join('\n\n')
+ if(!body&&typeof s==='string')body=s
+ if(!body)throw Error('沒有可顯示的摘要')
+ reports[c]=c+' · AI 摘要\n'+(await api('/tw/convert',body)).text
+ }catch(e){reports[c]='分析未完成，請檢查原版模型設定與伺服器紀錄。 '+e.message}
+ finally{$('analyze').disabled=false;render()}
+}
+refresh()
+api('/tw/list').then(r=>{Object.assign(names,r.stocks);put('status','可搜尋 '+Object.keys(names).length+' 檔'+(r.missing.length?'，部分名單未載入 '+r.missing.join('、'):'')+'。也可直接輸入 .TW 或 .TWO 完整代碼。');render()}).catch(()=>put('status','目前僅有內建名單，其他股票請輸入完整代碼。'))
+</script></html>
